@@ -4,6 +4,11 @@ import {
   type AppSettingsV1,
   appSettingsV1Schema,
   createDefaultAppSettingsV1,
+  type MaterialTableColumnV1,
+  type MaterialTableColumnWidthsV1,
+  type MaterialTableSortV1,
+  type MaterialTableViewV1,
+  materialTableViewV1Schema,
   type RegisteredPrinterV1,
 } from "@certtrace/types";
 
@@ -163,6 +168,121 @@ export function removeRecentLibrary(settings: AppSettingsV1, path: string): AppS
   };
 }
 
+export function getMaterialTableView(
+  settings: AppSettingsV1,
+  scopeKey: string,
+): MaterialTableViewV1 | undefined {
+  return settings.materialTableViews.find((entry) => entry.scopeKey === scopeKey);
+}
+
+function normalizeMaterialTableColumnWidths(
+  columnWidths: MaterialTableColumnWidthsV1 | undefined,
+): MaterialTableColumnWidthsV1 | undefined {
+  if (!columnWidths || Object.keys(columnWidths).length === 0) {
+    return undefined;
+  }
+  return columnWidths;
+}
+
+function upsertMaterialTableView(
+  settings: AppSettingsV1,
+  scopeKey: string,
+  columns: MaterialTableColumnV1[] | undefined,
+  sort: MaterialTableSortV1 | null,
+  columnWidths: MaterialTableColumnWidthsV1 | undefined,
+): AppSettingsV1 {
+  const existingIndex = settings.materialTableViews.findIndex(
+    (entry) => entry.scopeKey === scopeKey,
+  );
+  const normalizedColumnWidths = normalizeMaterialTableColumnWidths(columnWidths);
+
+  if (columns === undefined && sort === null && normalizedColumnWidths === undefined) {
+    if (existingIndex === -1) {
+      return settings;
+    }
+    return {
+      ...settings,
+      materialTableViews: settings.materialTableViews.filter(
+        (entry) => entry.scopeKey !== scopeKey,
+      ),
+    };
+  }
+
+  const nextEntry = materialTableViewV1Schema.parse({
+    scopeKey,
+    ...(columns !== undefined ? { columns } : {}),
+    ...(sort !== null ? { sort } : {}),
+    ...(normalizedColumnWidths !== undefined ? { columnWidths: normalizedColumnWidths } : {}),
+  });
+
+  if (existingIndex === -1) {
+    return {
+      ...settings,
+      materialTableViews: [...settings.materialTableViews, nextEntry],
+    };
+  }
+
+  return {
+    ...settings,
+    materialTableViews: settings.materialTableViews.map((entry, index) =>
+      index === existingIndex ? nextEntry : entry,
+    ),
+  };
+}
+
+export function setMaterialTableViewColumns(
+  settings: AppSettingsV1,
+  scopeKey: string,
+  columns: MaterialTableColumnV1[] | undefined,
+): AppSettingsV1 {
+  const existing = getMaterialTableView(settings, scopeKey);
+  return upsertMaterialTableView(
+    settings,
+    scopeKey,
+    columns,
+    existing?.sort ?? null,
+    existing?.columnWidths,
+  );
+}
+
+export function setMaterialTableViewSort(
+  settings: AppSettingsV1,
+  scopeKey: string,
+  sort: MaterialTableSortV1 | null,
+): AppSettingsV1 {
+  const existing = getMaterialTableView(settings, scopeKey);
+  return upsertMaterialTableView(
+    settings,
+    scopeKey,
+    existing?.columns,
+    sort,
+    existing?.columnWidths,
+  );
+}
+
+export function setMaterialTableViewColumnWidths(
+  settings: AppSettingsV1,
+  scopeKey: string,
+  columnWidths: MaterialTableColumnWidthsV1 | undefined,
+): AppSettingsV1 {
+  const existing = getMaterialTableView(settings, scopeKey);
+  return upsertMaterialTableView(
+    settings,
+    scopeKey,
+    existing?.columns,
+    existing?.sort ?? null,
+    columnWidths,
+  );
+}
+
+export function resetMaterialTableViewColumnsAndWidths(
+  settings: AppSettingsV1,
+  scopeKey: string,
+): AppSettingsV1 {
+  const existing = getMaterialTableView(settings, scopeKey);
+  return upsertMaterialTableView(settings, scopeKey, undefined, existing?.sort ?? null, undefined);
+}
+
 export function removeLibraryFromAppSettings(settings: AppSettingsV1, path: string): AppSettingsV1 {
   const next = removeRecentLibrary(settings, path);
 
@@ -171,5 +291,6 @@ export function removeLibraryFromAppSettings(settings: AppSettingsV1, path: stri
     defaultLibraryOnLaunch:
       next.defaultLibraryOnLaunch === path ? null : next.defaultLibraryOnLaunch,
     labelTemplatePrinters: next.labelTemplatePrinters.filter((entry) => entry.libraryPath !== path),
+    materialTableViews: next.materialTableViews.filter((entry) => entry.scopeKey !== path),
   };
 }

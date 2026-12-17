@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sizeUnitSchema } from "../size.js";
+import { materialTableColumnIdentity, materialTableColumnV1Schema } from "./v1.js";
 
 export const APP_SETTINGS_VERSION = 1 as const;
 
@@ -31,6 +32,56 @@ export const labelTemplatePrinterV1Schema = z.object({
 
 export type LabelTemplatePrinterV1 = z.infer<typeof labelTemplatePrinterV1Schema>;
 
+export const materialTableSortDirectionV1Schema = z.enum(["asc", "desc"]);
+
+export type MaterialTableSortDirectionV1 = z.infer<typeof materialTableSortDirectionV1Schema>;
+
+export const materialTableSortV1Schema = z.object({
+  columnId: z.string().min(1),
+  direction: materialTableSortDirectionV1Schema,
+});
+
+export type MaterialTableSortV1 = z.infer<typeof materialTableSortV1Schema>;
+
+export const materialTableColumnWidthV1Schema = z.number().int().min(48).max(1200);
+
+export type MaterialTableColumnWidthV1 = z.infer<typeof materialTableColumnWidthV1Schema>;
+
+export const materialTableColumnWidthsV1Schema = z.record(
+  z.string().min(1),
+  materialTableColumnWidthV1Schema,
+);
+
+export type MaterialTableColumnWidthsV1 = z.infer<typeof materialTableColumnWidthsV1Schema>;
+
+export const materialTableViewV1Schema = z
+  .object({
+    scopeKey: z.string().min(1),
+    columns: z.array(materialTableColumnV1Schema).min(1).optional(),
+    sort: materialTableSortV1Schema.nullable().optional(),
+    columnWidths: materialTableColumnWidthsV1Schema.optional(),
+  })
+  .superRefine((view, context) => {
+    if (!view.columns) {
+      return;
+    }
+
+    const identities = new Set<string>();
+    for (const [index, column] of view.columns.entries()) {
+      const identity = materialTableColumnIdentity(column);
+      if (identities.has(identity)) {
+        context.addIssue({
+          code: "custom",
+          message: "Material table columns must be unique",
+          path: ["columns", index],
+        });
+      }
+      identities.add(identity);
+    }
+  });
+
+export type MaterialTableViewV1 = z.infer<typeof materialTableViewV1Schema>;
+
 export const appSettingsV1Schema = z
   .object({
     version: z.literal(APP_SETTINGS_VERSION),
@@ -49,6 +100,8 @@ export const appSettingsV1Schema = z
     printers: z.array(registeredPrinterV1Schema).default([]),
     /** Per-computer Label Template destinations, keyed by Library path and template id. */
     labelTemplatePrinters: z.array(labelTemplatePrinterV1Schema).default([]),
+    /** Per-computer Materials table column, width & sort preferences, keyed by Library path or "all". */
+    materialTableViews: z.array(materialTableViewV1Schema).default([]),
   })
   .superRefine((settings, context) => {
     const printerIds = new Set<string>();
@@ -93,6 +146,18 @@ export const appSettingsV1Schema = z
         });
       }
     }
+
+    const tableViewScopes = new Set<string>();
+    for (const [index, view] of settings.materialTableViews.entries()) {
+      if (tableViewScopes.has(view.scopeKey)) {
+        context.addIssue({
+          code: "custom",
+          message: "A Materials table view scope may only appear once",
+          path: ["materialTableViews", index, "scopeKey"],
+        });
+      }
+      tableViewScopes.add(view.scopeKey);
+    }
   });
 
 export type AppSettingsV1 = z.infer<typeof appSettingsV1Schema>;
@@ -111,5 +176,6 @@ export function createDefaultAppSettingsV1(): AppSettingsV1 {
     defaultUnit: "in",
     printers: [],
     labelTemplatePrinters: [],
+    materialTableViews: [],
   };
 }
