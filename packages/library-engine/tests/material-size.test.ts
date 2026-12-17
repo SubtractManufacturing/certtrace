@@ -2,7 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNodeFileSystem } from "@certtrace/file-storage/node";
-import { formatDimensionValue, formatMaterialSize, parseDimensionValue } from "@certtrace/types";
+import {
+  defaultFieldSchemaV1,
+  formatDimensionValue,
+  formatMaterialSize,
+  parseDimensionValue,
+} from "@certtrace/types";
 import { describe, expect, it } from "vitest";
 import {
   compareSizeSortKeys,
@@ -11,6 +16,7 @@ import {
   createMaterial,
   formatMaterialSize as formatFromEngine,
   getMaterial,
+  materialSizeSortKey,
   openLibrary,
   removeSchemaDefinition,
   updateFieldSchema,
@@ -25,6 +31,107 @@ describe("Size sorting", () => {
     expect(compareSizeSortKeys(undefined, [25.4], "desc")).toBeGreaterThan(0);
     expect(compareSizeSortKeys([25.4], [50.8], "asc")).toBeLessThan(0);
     expect(compareSizeSortKeys([25.4], [50.8], "desc")).toBeGreaterThan(0);
+  });
+
+  it("keeps missing individual dimensions last in both asc and desc", () => {
+    const completeSmall = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "rect_bar", width: 2, height: 1 },
+      sizeUnit: "in",
+    });
+    const completeLarge = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "rect_bar", width: 2, height: 3 },
+      sizeUnit: "in",
+    });
+    const missingSecond = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "rect_bar", width: 2 },
+      sizeUnit: "in",
+    });
+    const missingFirstSmall = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "rect_bar", height: 1 },
+      sizeUnit: "in",
+    });
+    const missingFirstLarge = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "rect_bar", height: 3 },
+      sizeUnit: "in",
+    });
+    const singleDimSameWidth = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "square_bar", width: 2 },
+      sizeUnit: "in",
+    });
+    const empty = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "rect_bar" },
+      sizeUnit: undefined,
+    });
+
+    const items = [
+      { id: "empty", key: empty },
+      { id: "missingFirstSmall", key: missingFirstSmall },
+      { id: "missingSecond", key: missingSecond },
+      { id: "completeLarge", key: completeLarge },
+      { id: "missingFirstLarge", key: missingFirstLarge },
+      { id: "completeSmall", key: completeSmall },
+    ];
+
+    expect(
+      [...items].sort((a, b) => compareSizeSortKeys(a.key, b.key, "asc")).map((item) => item.id),
+    ).toEqual([
+      "completeSmall",
+      "completeLarge",
+      "missingSecond",
+      "missingFirstSmall",
+      "missingFirstLarge",
+      "empty",
+    ]);
+
+    expect(
+      [...items].sort((a, b) => compareSizeSortKeys(a.key, b.key, "desc")).map((item) => item.id),
+    ).toEqual([
+      "completeLarge",
+      "completeSmall",
+      "missingSecond",
+      "missingFirstLarge",
+      "missingFirstSmall",
+      "empty",
+    ]);
+
+    // 2-dimension shape with matching 1st dimension always sorts before 1-dimension shape
+    expect(compareSizeSortKeys(completeSmall, singleDimSameWidth, "asc")).toBeLessThan(0);
+    expect(compareSizeSortKeys(completeSmall, singleDimSameWidth, "desc")).toBeLessThan(0);
+    expect(compareSizeSortKeys(singleDimSameWidth, completeSmall, "desc")).toBeGreaterThan(0);
+  });
+
+  it("compares mixed inch and millimeter sizes numerically in both directions", () => {
+    const oneInch = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "round_bar", diameter: 1 },
+      sizeUnit: "in",
+    });
+    const thirtyMm = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "round_bar", diameter: 30 },
+      sizeUnit: "mm",
+    });
+    const twoInch = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: { shape: "round_bar", diameter: 2 },
+      sizeUnit: "in",
+    });
+    const empty = materialSizeSortKey(defaultFieldSchemaV1, {
+      fields: {},
+      sizeUnit: undefined,
+    });
+
+    const entries = [
+      { id: "empty", key: empty },
+      { id: "2in", key: twoInch },
+      { id: "1in", key: oneInch },
+      { id: "30mm", key: thirtyMm },
+    ];
+
+    expect(
+      [...entries].sort((a, b) => compareSizeSortKeys(a.key, b.key, "asc")).map((e) => e.id),
+    ).toEqual(["1in", "30mm", "2in", "empty"]);
+
+    expect(
+      [...entries].sort((a, b) => compareSizeSortKeys(a.key, b.key, "desc")).map((e) => e.id),
+    ).toEqual(["2in", "30mm", "1in", "empty"]);
   });
 });
 
