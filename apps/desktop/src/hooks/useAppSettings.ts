@@ -1,6 +1,6 @@
 import type { AppSettingsTheme, AppSettingsV1 } from "@certtrace/types";
 import type { Theme } from "@certtrace/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadAppSettings, saveAppSettings } from "../lib/app-settings-client";
 
 function resolveTheme(theme: AppSettingsTheme, prefersDark: boolean): Theme {
@@ -17,12 +17,21 @@ export function useAppSettings() {
   const [prefersDark, setPrefersDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
+  const settingsRef = useRef<AppSettingsV1 | null>(null);
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const mutationVersionRef = useRef(0);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setSettings(await loadAppSettings());
+      await writeQueueRef.current;
+      const versionBeforeLoad = mutationVersionRef.current;
+      const loaded = await loadAppSettings();
+      if (mutationVersionRef.current === versionBeforeLoad) {
+        settingsRef.current = loaded;
+        setSettings(loaded);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -47,19 +56,42 @@ export function useAppSettings() {
   );
 
   const applySettings = useCallback((next: AppSettingsV1) => {
+    mutationVersionRef.current += 1;
+    settingsRef.current = next;
     setSettings(next);
+  }, []);
+
+  const mutateSettings = useCallback(async (updater: (current: AppSettingsV1) => AppSettingsV1) => {
+    const current = settingsRef.current;
+    if (!current) {
+      return;
+    }
+    const next = updater(current);
+    if (next === current) {
+      return;
+    }
+    mutationVersionRef.current += 1;
+    settingsRef.current = next;
+    setSettings(next);
+
+    const writePromise = writeQueueRef.current.then(async () => {
+      try {
+        await saveAppSettings(next);
+        setError(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    });
+    writeQueueRef.current = writePromise.catch(() => undefined);
+    await writePromise;
   }, []);
 
   const updateSettings = useCallback(
     async (partial: Partial<AppSettingsV1>) => {
-      if (!settings) {
-        return;
-      }
-      const next = { ...settings, ...partial };
-      await saveAppSettings(next);
-      setSettings(next);
+      await mutateSettings((current) => ({ ...current, ...partial }));
     },
-    [settings],
+    [mutateSettings],
   );
 
   const setTheme = useCallback(
@@ -76,6 +108,7 @@ export function useAppSettings() {
     resolvedTheme,
     refresh,
     applySettings,
+    mutateSettings,
     updateSettings,
     setTheme,
   };

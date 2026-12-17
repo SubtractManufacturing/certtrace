@@ -8,6 +8,8 @@ import {
 import {
   defaultFieldSchemaV1,
   type MaterialMetadataV1,
+  type MaterialTableColumnV1,
+  type MaterialTableViewV1,
   resolveSizeUnit,
   type SizeUnit,
 } from "@certtrace/types";
@@ -21,7 +23,7 @@ import {
   SearchInput,
 } from "@certtrace/ui";
 import { ListFilter, Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ActiveLibraryPath } from "../hooks/useLibrarySession";
 import type { IndexedMaterial } from "../hooks/useSearchIndex";
 import {
@@ -30,8 +32,15 @@ import {
   fetchMaterialAttachments,
   openLibraryAtPath,
 } from "../lib/library-client";
+import {
+  buildDisplayedMaterialColumns,
+  ensureIdColumnPinned,
+  toPersistedMaterialColumns,
+} from "../lib/material-columns";
+import { type MaterialTableSort, reconcileMaterialSort } from "../lib/material-sort";
 import { ErrorBanner } from "./ErrorBanner";
 import { LabelPreviewDialog } from "./LabelPreviewDialog";
+import { MaterialColumnsPopover } from "./MaterialColumnsPopover";
 import { MaterialDetailPanel } from "./MaterialDetailPanel";
 import { MaterialFiltersFlyout } from "./MaterialFiltersFlyout";
 import { emptyMaterialFilters } from "./MaterialFiltersPanel";
@@ -40,7 +49,7 @@ import {
   MaterialSchemaForm,
   validateMaterialValues,
 } from "./MaterialSchemaForm";
-import { MaterialTable } from "./MaterialTable";
+import { MaterialTable, materialSelectionKey } from "./MaterialTable";
 
 interface MaterialsWorkspaceProps {
   sessionLibraries: Map<string, OpenLibraryResult>;
@@ -54,9 +63,15 @@ interface MaterialsWorkspaceProps {
   onEditLabelTemplates?: (libraryPath: string) => void;
   onManagePrinters?: () => void;
   installDefaultUnit?: SizeUnit;
+  tableView?: MaterialTableViewV1;
+  onChangeTableColumns?: (columns: MaterialTableColumnV1[]) => void;
+  onChangeTableColumnWidths?: (columnWidths: Record<string, number>) => void;
+  onResetTableColumns?: () => void;
+  onChangeTableSort?: (sort: MaterialTableSort) => void;
 }
 
 const emptyFormValues: MaterialFormValues = { fields: {}, identifiers: {} };
+const EMPTY_COLUMN_WIDTHS: Readonly<Record<string, number>> = {};
 
 export function MaterialsWorkspace({
   sessionLibraries,
@@ -70,6 +85,11 @@ export function MaterialsWorkspace({
   onEditLabelTemplates,
   onManagePrinters,
   installDefaultUnit = "in",
+  tableView,
+  onChangeTableColumns,
+  onChangeTableColumnWidths,
+  onResetTableColumns,
+  onChangeTableSort,
 }: MaterialsWorkspaceProps) {
   const [query, setQuery] = useState("");
   const [selectedMaterial, setSelectedMaterial] = useState<IndexedMaterial | null>(null);
@@ -85,6 +105,13 @@ export function MaterialsWorkspace({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [draftShowArchived, setDraftShowArchived] = useState(false);
+  const [localTableView, setLocalTableView] = useState<{
+    scopeKey: ActiveLibraryPath;
+    columns?: MaterialTableColumnV1[];
+    columnWidths?: Record<string, number>;
+    sort: MaterialTableSort;
+  }>({ scopeKey: activeLibraryPath, sort: null });
+  const prevTableViewRef = useRef<MaterialTableViewV1 | undefined>(tableView);
   const searchInputId = "materials-search-input";
 
   const showLibraryColumn = activeLibraryPath === "all";
@@ -110,6 +137,58 @@ export function MaterialsWorkspace({
   }, [activeSingleLibrary, query, schemaFilters, searchedMaterials, showArchived]);
 
   const listSchema = activeSingleLibrary?.fieldSchema ?? defaultFieldSchemaV1;
+
+  const activeColumnsOverride =
+    tableView !== undefined
+      ? tableView.columns
+      : localTableView.scopeKey === activeLibraryPath
+        ? localTableView.columns
+        : undefined;
+
+  const activeColumnWidths =
+    tableView !== undefined
+      ? tableView.columnWidths
+      : localTableView.scopeKey === activeLibraryPath
+        ? localTableView.columnWidths
+        : undefined;
+
+  const effectiveColumnWidths = activeColumnWidths ?? EMPTY_COLUMN_WIDTHS;
+
+  const activeSort: MaterialTableSort =
+    tableView !== undefined
+      ? (tableView.sort ?? null)
+      : localTableView.scopeKey === activeLibraryPath
+        ? localTableView.sort
+        : null;
+
+  const displayedColumns = useMemo(
+    () =>
+      buildDisplayedMaterialColumns(listSchema, {
+        overrideColumns: activeColumnsOverride,
+        showLibraryColumn,
+      }),
+    [activeColumnsOverride, listSchema, showLibraryColumn],
+  );
+
+  const persistedColumns = useMemo(
+    () => toPersistedMaterialColumns(displayedColumns),
+    [displayedColumns],
+  );
+
+  const isColumnsCustomized =
+    Boolean(activeColumnsOverride) || Object.keys(effectiveColumnWidths).length > 0;
+
+  const reconciledSort = useMemo(
+    () => reconcileMaterialSort(activeSort, displayedColumns),
+    [activeSort, displayedColumns],
+  );
+
+  useEffect(() => {
+    if (tableView === undefined && prevTableViewRef.current !== undefined) {
+      setLocalTableView({ scopeKey: activeLibraryPath, sort: null });
+    }
+    prevTableViewRef.current = tableView;
+  }, [activeLibraryPath, tableView]);
 
   const searchPlaceholder =
     activeLibraryPath === "all"
@@ -251,6 +330,67 @@ export function MaterialsWorkspace({
     }
   }
 
+  function handleChangeColumns(nextColumns: MaterialTableColumnV1[]) {
+    const normalized = ensureIdColumnPinned(nextColumns);
+    const nextDisplayed = buildDisplayedMaterialColumns(listSchema, {
+      overrideColumns: normalized,
+      showLibraryColumn,
+    });
+    const sortOrphaned =
+      activeSort !== null && reconcileMaterialSort(activeSort, nextDisplayed) === null;
+
+    setLocalTableView((current) => ({
+      scopeKey: activeLibraryPath,
+      columns: normalized,
+      columnWidths: current.scopeKey === activeLibraryPath ? current.columnWidths : undefined,
+      sort: sortOrphaned ? null : current.scopeKey === activeLibraryPath ? current.sort : null,
+    }));
+    onChangeTableColumns?.(normalized);
+    if (sortOrphaned) {
+      onChangeTableSort?.(null);
+    }
+  }
+
+  function handleColumnWidthsChange(nextWidths: Record<string, number>) {
+    const normalized = Object.keys(nextWidths).length > 0 ? nextWidths : undefined;
+    setLocalTableView((current) => ({
+      scopeKey: activeLibraryPath,
+      columns: current.scopeKey === activeLibraryPath ? current.columns : undefined,
+      columnWidths: normalized,
+      sort: current.scopeKey === activeLibraryPath ? current.sort : null,
+    }));
+    onChangeTableColumnWidths?.(nextWidths);
+  }
+
+  function handleResetColumns() {
+    const defaultDisplayed = buildDisplayedMaterialColumns(listSchema, {
+      showLibraryColumn,
+    });
+    const sortOrphaned =
+      activeSort !== null && reconcileMaterialSort(activeSort, defaultDisplayed) === null;
+
+    setLocalTableView((current) => ({
+      scopeKey: activeLibraryPath,
+      columns: undefined,
+      columnWidths: undefined,
+      sort: sortOrphaned ? null : current.scopeKey === activeLibraryPath ? current.sort : null,
+    }));
+    onResetTableColumns?.();
+    if (sortOrphaned) {
+      onChangeTableSort?.(null);
+    }
+  }
+
+  function handleSortChange(nextSort: MaterialTableSort) {
+    setLocalTableView((current) => ({
+      scopeKey: activeLibraryPath,
+      columns: current.scopeKey === activeLibraryPath ? current.columns : undefined,
+      columnWidths: current.scopeKey === activeLibraryPath ? current.columnWidths : undefined,
+      sort: nextSort,
+    }));
+    onChangeTableSort?.(nextSort);
+  }
+
   function openFilters() {
     setDraftFilters(schemaFilters);
     setDraftShowArchived(showArchived);
@@ -287,6 +427,13 @@ export function MaterialsWorkspace({
                 Filters
               </Button>
             ) : null}
+            <MaterialColumnsPopover
+              schema={listSchema}
+              columns={persistedColumns}
+              isCustomized={isColumnsCustomized}
+              onChangeColumns={handleChangeColumns}
+              onResetColumns={handleResetColumns}
+            />
             <Button
               type="button"
               className="shrink-0"
@@ -314,12 +461,18 @@ export function MaterialsWorkspace({
             <MaterialTable
               materials={filteredMaterials}
               schema={listSchema}
+              columns={displayedColumns}
+              columnWidths={effectiveColumnWidths}
+              onColumnWidthsChange={handleColumnWidthsChange}
+              sort={reconciledSort}
+              onSortChange={handleSortChange}
+              onReorderColumns={handleChangeColumns}
               resolveSchema={(libraryPath) =>
                 sessionLibraries.get(libraryPath)?.fieldSchema ?? defaultFieldSchemaV1
               }
               showLibraryColumn={showLibraryColumn}
               attachmentCounts={attachmentCounts}
-              selectedMaterialId={selectedMaterial?.id ?? null}
+              selectedMaterialKey={selectedMaterial ? materialSelectionKey(selectedMaterial) : null}
               onSelectMaterial={setSelectedMaterial}
             />
           )}

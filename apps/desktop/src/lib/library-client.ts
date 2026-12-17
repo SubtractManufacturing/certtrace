@@ -327,7 +327,7 @@ export async function updateLibraryConfigPartial(
   library: OpenLibraryResult,
   partial: Partial<Omit<LibraryConfigV1, "version">>,
 ): Promise<OpenLibraryResult> {
-  await updateLibraryConfig(library, partial);
+  await updateLibraryConfig({ ...library }, partial);
   return reloadLibraryAtPath(library.paths.root);
 }
 
@@ -335,7 +335,7 @@ export async function updateLibraryFieldSchema(
   library: OpenLibraryResult,
   schema: FieldSchemaV1,
 ): Promise<OpenLibraryResult> {
-  await updateFieldSchema(library, schema);
+  await updateFieldSchema({ ...library }, schema);
   return reloadLibraryAtPath(library.paths.root);
 }
 
@@ -343,7 +343,7 @@ export async function removeLibrarySchemaDefinition(
   library: OpenLibraryResult,
   input: RemoveSchemaDefinitionInput,
 ): Promise<OpenLibraryResult> {
-  await removeSchemaDefinition(library, input);
+  await removeSchemaDefinition({ ...library }, input);
   return reloadLibraryAtPath(library.paths.root);
 }
 
@@ -351,7 +351,7 @@ export async function updateLibraryNamingRules(
   library: OpenLibraryResult,
   rules: NamingRulesV1,
 ): Promise<OpenLibraryResult> {
-  await updateNamingRules(library, rules);
+  await updateNamingRules({ ...library }, rules);
   return reloadLibraryAtPath(library.paths.root);
 }
 
@@ -359,7 +359,7 @@ export async function updateLibraryWordLists(
   library: OpenLibraryResult,
   lists: WordListsV1,
 ): Promise<OpenLibraryResult> {
-  await updateWordLists(library, lists);
+  await updateWordLists({ ...library }, lists);
   return reloadLibraryAtPath(library.paths.root);
 }
 

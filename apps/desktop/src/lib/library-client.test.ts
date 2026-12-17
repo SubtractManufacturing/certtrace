@@ -177,6 +177,45 @@ describe("library-client", () => {
     expect(removeSchemaDefinition).toHaveBeenCalledWith(library, input);
   });
 
+  it("does not mutate the caller's library object when the engine updates fieldSchema in place", async () => {
+    const initialSchema = {
+      version: 4,
+      fields: [],
+      identifierKinds: [],
+      attachmentKinds: [],
+      tableColumns: [{ kind: "id" }, { kind: "field", key: "family" }],
+    };
+    const nextSchema = {
+      ...initialSchema,
+      tableColumns: [{ kind: "id" }, { kind: "field", key: "alloy" }],
+    };
+    const library = {
+      fs: {},
+      paths: { root: "/libraries/main" },
+      fieldSchema: initialSchema,
+    } as never;
+    const reopened = {
+      fs: {},
+      paths: { root: "/libraries/main" },
+      fieldSchema: nextSchema,
+    } as never;
+
+    vi.mocked(updateFieldSchema).mockImplementation(async (target, schema) => {
+      // Mirrors packages/library-engine/src/library-config.ts mutating target.fieldSchema in place
+      target.fieldSchema = schema;
+      return schema;
+    });
+    vi.mocked(openLibrary).mockResolvedValue(reopened);
+
+    await updateLibraryFieldSchema(library, nextSchema as never);
+
+    expect((library as { fieldSchema: typeof initialSchema }).fieldSchema).toBe(initialSchema);
+    expect((library as { fieldSchema: typeof initialSchema }).fieldSchema.tableColumns).toEqual([
+      { kind: "id" },
+      { kind: "field", key: "family" },
+    ]);
+  });
+
   it("deletes an existing library folder from disk", async () => {
     const { remove } = await import("@tauri-apps/plugin-fs");
 

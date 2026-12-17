@@ -1,4 +1,16 @@
-import type { DefaultLibraryOnLaunch } from "@certtrace/types";
+import {
+  getMaterialTableView,
+  resetMaterialTableViewColumnsAndWidths,
+  setMaterialTableViewColumns,
+  setMaterialTableViewColumnWidths,
+  setMaterialTableViewSort,
+} from "@certtrace/core";
+import type { OpenLibraryResult } from "@certtrace/library-engine";
+import type {
+  AppSettingsV1,
+  DefaultLibraryOnLaunch,
+  MaterialTableColumnV1,
+} from "@certtrace/types";
 import { ThemeProvider } from "@certtrace/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AdvancedLibrarySettingsView } from "./components/AdvancedLibrarySettingsView";
@@ -32,6 +44,22 @@ import {
   restoreLibraryFromBackup,
 } from "./lib/library-client";
 import { onLibraryFsChanged, syncLibraryWatch } from "./lib/library-watch";
+import type { MaterialTableSort } from "./lib/material-sort";
+
+export function reconcileSettingsAfterLibraryUpdate(
+  settings: AppSettingsV1,
+  previousLibrary: OpenLibraryResult | undefined,
+  updatedLibrary: OpenLibraryResult,
+): AppSettingsV1 {
+  const tableColumnsChanged =
+    previousLibrary !== undefined &&
+    JSON.stringify(previousLibrary.fieldSchema.tableColumns ?? null) !==
+      JSON.stringify(updatedLibrary.fieldSchema.tableColumns ?? null);
+  if (!tableColumnsChanged) {
+    return settings;
+  }
+  return setMaterialTableViewColumns(settings, updatedLibrary.paths.root, undefined);
+}
 
 async function bootstrapLibraries(
   defaultLibraryOnLaunch: DefaultLibraryOnLaunch,
@@ -69,6 +97,7 @@ function App() {
     loading: settingsLoading,
     error: settingsError,
     setTheme,
+    mutateSettings,
     updateSettings,
     applySettings,
     refresh: refreshSettings,
@@ -384,6 +413,61 @@ function App() {
     }
   }
 
+  const activeTableScopeKey = session.activeLibraryPath;
+  const activeMaterialTableView =
+    settings && activeTableScopeKey
+      ? getMaterialTableView(settings, activeTableScopeKey)
+      : undefined;
+
+  function handleChangeTableColumns(columns: MaterialTableColumnV1[]) {
+    if (!activeTableScopeKey) {
+      return;
+    }
+    void mutateSettings((current) =>
+      setMaterialTableViewColumns(current, activeTableScopeKey, columns),
+    ).catch(() => undefined);
+  }
+
+  function handleChangeTableColumnWidths(columnWidths: Record<string, number>) {
+    if (!activeTableScopeKey) {
+      return;
+    }
+    void mutateSettings((current) =>
+      setMaterialTableViewColumnWidths(
+        current,
+        activeTableScopeKey,
+        Object.keys(columnWidths).length > 0 ? columnWidths : undefined,
+      ),
+    ).catch(() => undefined);
+  }
+
+  function handleResetTableColumns() {
+    if (!activeTableScopeKey) {
+      return;
+    }
+    void mutateSettings((current) =>
+      resetMaterialTableViewColumnsAndWidths(current, activeTableScopeKey),
+    ).catch(() => undefined);
+  }
+
+  function handleChangeTableSort(sort: MaterialTableSort) {
+    if (!activeTableScopeKey) {
+      return;
+    }
+    void mutateSettings((current) =>
+      setMaterialTableViewSort(current, activeTableScopeKey, sort),
+    ).catch(() => undefined);
+  }
+
+  function handleLibraryUpdated(updatedLibrary: OpenLibraryResult) {
+    const previousLibrary = session.sessionLibraries.get(updatedLibrary.paths.root);
+    session.updateLibraryInSession(updatedLibrary);
+
+    void mutateSettings((current) =>
+      reconcileSettingsAfterLibraryUpdate(current, previousLibrary, updatedLibrary),
+    ).catch(() => undefined);
+  }
+
   if (settingsLoading || bootstrapping) {
     return (
       <ThemeProvider theme={resolvedTheme}>
@@ -475,7 +559,7 @@ function App() {
                 activeLibraryPath={session.activeLibraryPath}
                 materials={indexedMaterials}
                 loading={materialsLoading}
-                error={materialsError ?? error}
+                error={materialsError ?? error ?? settingsError}
                 onRefreshLibrary={refreshLibraryMaterials}
                 filterMaterials={filterMaterials}
                 onEnsureLibrary={(path) => session.openLibrary(path)}
@@ -484,6 +568,11 @@ function App() {
                 }}
                 onManagePrinters={() => setActiveView("settings")}
                 installDefaultUnit={settings?.defaultUnit ?? "in"}
+                tableView={activeMaterialTableView}
+                onChangeTableColumns={handleChangeTableColumns}
+                onChangeTableColumnWidths={handleChangeTableColumnWidths}
+                onResetTableColumns={handleResetTableColumns}
+                onChangeTableSort={handleChangeTableSort}
               />
             ) : null}
 
@@ -537,7 +626,7 @@ function App() {
                 installDefaultUnit={settings?.defaultUnit ?? "in"}
                 expandLabelTemplates={expandLabelTemplates}
                 onOpenAdvancedSettings={() => setActiveView("library-advanced-settings")}
-                onLibraryUpdated={(library) => session.updateLibraryInSession(library)}
+                onLibraryUpdated={handleLibraryUpdated}
                 onRefreshLibrary={() => refreshLibraryMaterials(settingsLibraryForMenu.paths.root)}
                 onBackupLibrary={() => void handleBackupLibrary(settingsLibraryForMenu.paths.root)}
               />
@@ -546,7 +635,7 @@ function App() {
             {activeView === "library-advanced-settings" && settingsLibraryForMenu ? (
               <AdvancedLibrarySettingsView
                 library={settingsLibraryForMenu}
-                onLibraryUpdated={(library) => session.updateLibraryInSession(library)}
+                onLibraryUpdated={handleLibraryUpdated}
               />
             ) : null}
           </AppShell>
