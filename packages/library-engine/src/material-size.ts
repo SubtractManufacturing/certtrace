@@ -257,8 +257,8 @@ export function materialSizeSortKey(
 }
 
 export function compareSizeSortKeys(
-  leftKey: number[] | undefined,
-  rightKey: number[] | undefined,
+  leftKey: readonly (number | undefined)[] | undefined,
+  rightKey: readonly (number | undefined)[] | undefined,
   direction: "asc" | "desc" = "asc",
 ): number {
   if (leftKey === undefined && rightKey === undefined) {
@@ -273,8 +273,20 @@ export function compareSizeSortKeys(
 
   const length = Math.max(leftKey.length, rightKey.length);
   for (let index = 0; index < length; index += 1) {
-    const leftValue = leftKey[index] ?? Number.POSITIVE_INFINITY;
-    const rightValue = rightKey[index] ?? Number.POSITIVE_INFINITY;
+    const leftValue = leftKey[index];
+    const rightValue = rightKey[index];
+    const leftMissing = leftValue === undefined || !Number.isFinite(leftValue);
+    const rightMissing = rightValue === undefined || !Number.isFinite(rightValue);
+
+    if (leftMissing && rightMissing) {
+      continue;
+    }
+    if (leftMissing) {
+      return 1;
+    }
+    if (rightMissing) {
+      return -1;
+    }
     if (leftValue !== rightValue) {
       const comparison = leftValue - rightValue;
       return direction === "asc" ? comparison : -comparison;

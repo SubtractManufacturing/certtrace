@@ -245,4 +245,83 @@ describe("schema definition lifecycle", () => {
       await rm(parentDir, { recursive: true, force: true });
     }
   });
+
+  it("remaps and deduplicates tableColumns when replacing a field or identifier kind", async () => {
+    const fs = createNodeFileSystem();
+    const parentDir = await mkdtemp(join(tmpdir(), "certtrace-definition-"));
+
+    try {
+      const library = await createLibrary(fs, parentDir, {
+        name: "Main",
+        fieldSchema: {
+          ...structuredClone(defaultFieldSchemaV1),
+          fields: [
+            ...structuredClone(defaultFieldSchemaV1.fields),
+            {
+              key: "legacy_location",
+              label: "Legacy Location",
+              type: "text",
+              required: false,
+              filterable: true,
+            },
+            {
+              key: "alt_notes",
+              label: "Alt Notes",
+              type: "long_text",
+              required: false,
+              filterable: false,
+            },
+          ],
+          tableColumns: [
+            { kind: "id" },
+            { kind: "field", key: "legacy_location" },
+            { kind: "field", key: "notes" },
+            { kind: "field", key: "alt_notes" },
+            { kind: "identifier", key: "heat_number" },
+            { kind: "identifier", key: "purchase_order" },
+            { kind: "attachments" },
+          ],
+        },
+      });
+
+      // Remap field in place when target is not yet in tableColumns.
+      await removeSchemaDefinition(library, {
+        definitionType: "field",
+        key: "legacy_location",
+        strategy: { type: "replace", targetKey: "storage_location" },
+      });
+
+      // Deduplicate field when target is already in tableColumns.
+      await removeSchemaDefinition(library, {
+        definitionType: "field",
+        key: "alt_notes",
+        strategy: { type: "replace", targetKey: "notes" },
+      });
+
+      // Remap identifier kind in place when target is not yet in tableColumns.
+      await removeSchemaDefinition(library, {
+        definitionType: "identifierKind",
+        key: "heat_number",
+        strategy: { type: "replace", targetKey: "lot_number" },
+      });
+
+      // Deduplicate identifier kind when target is already in tableColumns.
+      await removeSchemaDefinition(library, {
+        definitionType: "identifierKind",
+        key: "purchase_order",
+        strategy: { type: "replace", targetKey: "lot_number" },
+      });
+
+      const reopened = await openLibrary(fs, library.paths.root);
+      expect(reopened.fieldSchema.tableColumns).toEqual([
+        { kind: "id" },
+        { kind: "field", key: "storage_location" },
+        { kind: "field", key: "notes" },
+        { kind: "identifier", key: "lot_number" },
+        { kind: "attachments" },
+      ]);
+    } finally {
+      await rm(parentDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -9,9 +9,14 @@ import {
   addRegisteredPrinter,
   assignLabelTemplatePrinter,
   deleteRegisteredPrinter,
+  getMaterialTableView,
   readAppSettings,
   removeLibraryFromAppSettings,
   removeRecentLibrary,
+  resetMaterialTableViewColumnsAndWidths,
+  setMaterialTableViewColumns,
+  setMaterialTableViewColumnWidths,
+  setMaterialTableViewSort,
   touchRecentLibrary,
   updateRegisteredPrinter,
   writeAppSettings,
@@ -84,6 +89,7 @@ describe("app settings", () => {
       expect(settings.defaultUnit).toBe("in");
       expect(settings.printers).toEqual([]);
       expect(settings.labelTemplatePrinters).toEqual([]);
+      expect(settings.materialTableViews).toEqual([]);
     } finally {
       await rm(settingsDir, { recursive: true, force: true });
     }
@@ -150,6 +156,7 @@ describe("app settings", () => {
       expect(settings.defaultUnit).toBe("in");
       expect(settings.printers).toEqual([]);
       expect(settings.labelTemplatePrinters).toEqual([]);
+      expect(settings.materialTableViews).toEqual([]);
     } finally {
       await rm(settingsDir, { recursive: true, force: true });
     }
@@ -390,5 +397,286 @@ describe("app settings", () => {
 
     expect(deleted.printers).toEqual([]);
     expect(deleted.labelTemplatePrinters).toEqual([]);
+  });
+
+  it("reads, updates, and clears per-scope Materials table columns and sort", () => {
+    const initial = createDefaultAppSettingsV1();
+    expect(getMaterialTableView(initial, "/libraries/main")).toBeUndefined();
+
+    const withColumns = setMaterialTableViewColumns(initial, "/libraries/main", [
+      { kind: "id" },
+      { kind: "field", key: "alloy" },
+      { kind: "attachments" },
+    ]);
+    expect(getMaterialTableView(withColumns, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columns: [{ kind: "id" }, { kind: "field", key: "alloy" }, { kind: "attachments" }],
+    });
+
+    const withSort = setMaterialTableViewSort(withColumns, "/libraries/main", {
+      columnId: "attachments",
+      direction: "desc",
+    });
+    expect(getMaterialTableView(withSort, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columns: [{ kind: "id" }, { kind: "field", key: "alloy" }, { kind: "attachments" }],
+      sort: { columnId: "attachments", direction: "desc" },
+    });
+
+    const withAllScope = setMaterialTableViewSort(withSort, "all", {
+      columnId: "id",
+      direction: "desc",
+    });
+    expect(withAllScope.materialTableViews).toHaveLength(2);
+
+    // Clearing columns preserves sort on that scope.
+    const clearedColumns = setMaterialTableViewColumns(withAllScope, "/libraries/main", undefined);
+    expect(getMaterialTableView(clearedColumns, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      sort: { columnId: "attachments", direction: "desc" },
+    });
+
+    // Clearing sort when columns are already unset removes the scope entry entirely.
+    const clearedBoth = setMaterialTableViewSort(clearedColumns, "/libraries/main", null);
+    expect(getMaterialTableView(clearedBoth, "/libraries/main")).toBeUndefined();
+    expect(clearedBoth.materialTableViews).toEqual([
+      { scopeKey: "all", sort: { columnId: "id", direction: "desc" } },
+    ]);
+
+    // Clearing sort while columns are still set preserves columns.
+    const clearedSortOnly = setMaterialTableViewSort(withSort, "/libraries/main", null);
+    expect(getMaterialTableView(clearedSortOnly, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columns: [{ kind: "id" }, { kind: "field", key: "alloy" }, { kind: "attachments" }],
+    });
+
+    // Clearing columns after sort was already cleared removes the scope entry entirely.
+    const removedAfterColumnsClear = setMaterialTableViewColumns(
+      clearedSortOnly,
+      "/libraries/main",
+      undefined,
+    );
+    expect(removedAfterColumnsClear.materialTableViews).toEqual([]);
+  });
+
+  it("reads, updates, preserves, and clears per-scope Materials table columnWidths", () => {
+    const initial = createDefaultAppSettingsV1();
+
+    // Setting columnWidths alone creates the scope entry.
+    const withWidthsOnly = setMaterialTableViewColumnWidths(initial, "/libraries/main", {
+      id: 140,
+      "field:alloy": 220,
+    });
+    expect(getMaterialTableView(withWidthsOnly, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columnWidths: { id: 140, "field:alloy": 220 },
+    });
+
+    // Adding columns and sort preserves existing columnWidths.
+    const withColumns = setMaterialTableViewColumns(withWidthsOnly, "/libraries/main", [
+      { kind: "id" },
+      { kind: "field", key: "alloy" },
+    ]);
+    const withAll = setMaterialTableViewSort(withColumns, "/libraries/main", {
+      columnId: "id",
+      direction: "asc",
+    });
+    expect(getMaterialTableView(withAll, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columns: [{ kind: "id" }, { kind: "field", key: "alloy" }],
+      sort: { columnId: "id", direction: "asc" },
+      columnWidths: { id: 140, "field:alloy": 220 },
+    });
+
+    // Updating columnWidths preserves existing columns and sort.
+    const updatedWidths = setMaterialTableViewColumnWidths(withAll, "/libraries/main", {
+      id: 180,
+      "field:alloy": 260,
+    });
+    expect(getMaterialTableView(updatedWidths, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columns: [{ kind: "id" }, { kind: "field", key: "alloy" }],
+      sort: { columnId: "id", direction: "asc" },
+      columnWidths: { id: 180, "field:alloy": 260 },
+    });
+
+    // Clearing columns and sort while columnWidths remain keeps the scope entry.
+    const onlyWidthsRemaining = setMaterialTableViewSort(
+      setMaterialTableViewColumns(updatedWidths, "/libraries/main", undefined),
+      "/libraries/main",
+      null,
+    );
+    expect(getMaterialTableView(onlyWidthsRemaining, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columnWidths: { id: 180, "field:alloy": 260 },
+    });
+
+    // Clearing columnWidths with {} normalizes to undefined and prunes the now-empty scope entry.
+    const prunedWithEmptyObject = setMaterialTableViewColumnWidths(
+      onlyWidthsRemaining,
+      "/libraries/main",
+      {},
+    );
+    expect(getMaterialTableView(prunedWithEmptyObject, "/libraries/main")).toBeUndefined();
+    expect(prunedWithEmptyObject.materialTableViews).toEqual([]);
+
+    // Clearing columnWidths with undefined preserves columns/sort and omits columnWidths.
+    const clearedWidthsOnly = setMaterialTableViewColumnWidths(
+      updatedWidths,
+      "/libraries/main",
+      undefined,
+    );
+    expect(getMaterialTableView(clearedWidthsOnly, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columns: [{ kind: "id" }, { kind: "field", key: "alloy" }],
+      sort: { columnId: "id", direction: "asc" },
+    });
+    expect(
+      "columnWidths" in (getMaterialTableView(clearedWidthsOnly, "/libraries/main") ?? {}),
+    ).toBe(false);
+
+    // Empty {} also omits columnWidths while preserving columns and sort.
+    const clearedWidthsViaEmpty = setMaterialTableViewColumnWidths(
+      updatedWidths,
+      "/libraries/main",
+      {},
+    );
+    expect(getMaterialTableView(clearedWidthsViaEmpty, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      columns: [{ kind: "id" }, { kind: "field", key: "alloy" }],
+      sort: { columnId: "id", direction: "asc" },
+    });
+    expect(
+      "columnWidths" in (getMaterialTableView(clearedWidthsViaEmpty, "/libraries/main") ?? {}),
+    ).toBe(false);
+
+    // Supports the "all" scope independently.
+    const withAllScope = setMaterialTableViewColumnWidths(updatedWidths, "all", { id: 120 });
+    expect(getMaterialTableView(withAllScope, "all")).toEqual({
+      scopeKey: "all",
+      columnWidths: { id: 120 },
+    });
+    expect(getMaterialTableView(withAllScope, "/libraries/main")?.columnWidths).toEqual({
+      id: 180,
+      "field:alloy": 260,
+    });
+  });
+
+  it("resets columns and widths while keeping sort, or prunes when sort is unset", () => {
+    const withAll = setMaterialTableViewColumnWidths(
+      setMaterialTableViewSort(
+        setMaterialTableViewColumns(createDefaultAppSettingsV1(), "/libraries/main", [
+          { kind: "id" },
+          { kind: "size" },
+        ]),
+        "/libraries/main",
+        { columnId: "size", direction: "desc" },
+      ),
+      "/libraries/main",
+      { id: 150, size: 200 },
+    );
+
+    const resetPreservingSort = resetMaterialTableViewColumnsAndWidths(withAll, "/libraries/main");
+    expect(getMaterialTableView(resetPreservingSort, "/libraries/main")).toEqual({
+      scopeKey: "/libraries/main",
+      sort: { columnId: "size", direction: "desc" },
+    });
+
+    const withoutSort = setMaterialTableViewSort(withAll, "/libraries/main", null);
+    const resetPruningScope = resetMaterialTableViewColumnsAndWidths(
+      withoutSort,
+      "/libraries/main",
+    );
+    expect(getMaterialTableView(resetPruningScope, "/libraries/main")).toBeUndefined();
+    expect(resetPruningScope.materialTableViews).toEqual([]);
+
+    // No-op when resetting an absent scope.
+    const initial = createDefaultAppSettingsV1();
+    expect(resetMaterialTableViewColumnsAndWidths(initial, "/missing")).toBe(initial);
+  });
+
+  it("no-ops when clearing an absent Materials table scope and rejects invalid views", () => {
+    const initial = createDefaultAppSettingsV1();
+    expect(setMaterialTableViewColumns(initial, "/missing", undefined)).toBe(initial);
+    expect(setMaterialTableViewSort(initial, "/missing", null)).toBe(initial);
+    expect(setMaterialTableViewColumnWidths(initial, "/missing", undefined)).toBe(initial);
+    expect(setMaterialTableViewColumnWidths(initial, "/missing", {})).toBe(initial);
+
+    expect(() => setMaterialTableViewColumns(initial, "/libraries/main", [])).toThrow();
+    expect(() =>
+      setMaterialTableViewColumns(initial, "/libraries/main", [{ kind: "id" }, { kind: "id" }]),
+    ).toThrow();
+    expect(() =>
+      setMaterialTableViewColumnWidths(initial, "/libraries/main", { id: 47 }),
+    ).toThrow();
+    expect(() =>
+      setMaterialTableViewColumnWidths(initial, "/libraries/main", { id: 1201 }),
+    ).toThrow();
+    expect(() =>
+      setMaterialTableViewColumnWidths(initial, "/libraries/main", { id: 120.5 }),
+    ).toThrow();
+  });
+
+  it("prunes matching materialTableViews entries when removing a Library", () => {
+    const base = touchRecentLibrary(
+      touchRecentLibrary(createDefaultAppSettingsV1(), { path: "/libraries/main", name: "Main" }),
+      { path: "/libraries/other", name: "Other" },
+    );
+    const configured = setMaterialTableViewColumnWidths(
+      setMaterialTableViewColumnWidths(
+        setMaterialTableViewSort(
+          setMaterialTableViewSort(
+            setMaterialTableViewColumns(base, "/libraries/main", [
+              { kind: "id" },
+              { kind: "size" },
+            ]),
+            "/libraries/other",
+            { columnId: "field:family", direction: "asc" },
+          ),
+          "all",
+          { columnId: "id", direction: "desc" },
+        ),
+        "/libraries/main",
+        { id: 150, size: 220 },
+      ),
+      "/libraries/widths-only",
+      { id: 180 },
+    );
+
+    const removedMain = removeLibraryFromAppSettings(configured, "/libraries/main");
+    const removedWidthsOnly = removeLibraryFromAppSettings(removedMain, "/libraries/widths-only");
+
+    expect(removedWidthsOnly.materialTableViews).toEqual([
+      { scopeKey: "/libraries/other", sort: { columnId: "field:family", direction: "asc" } },
+      { scopeKey: "all", sort: { columnId: "id", direction: "desc" } },
+    ]);
+  });
+
+  it("round-trips materialTableViews through disk", async () => {
+    const fs = createNodeFileSystem();
+    const settingsDir = await mkdtemp(join(tmpdir(), "certtrace-settings-"));
+
+    try {
+      const configured = setMaterialTableViewColumnWidths(
+        setMaterialTableViewSort(
+          setMaterialTableViewColumns(createDefaultAppSettingsV1(), "/libraries/main", [
+            { kind: "id" },
+            { kind: "field", key: "family" },
+            { kind: "attachments" },
+          ]),
+          "/libraries/main",
+          { columnId: "field:family", direction: "desc" },
+        ),
+        "/libraries/main",
+        { id: 130, "field:family": 240, attachments: 96 },
+      );
+
+      await writeAppSettings(fs, settingsDir, configured);
+      const loaded = await readAppSettings(fs, settingsDir);
+
+      expect(loaded.materialTableViews).toEqual(configured.materialTableViews);
+    } finally {
+      await rm(settingsDir, { recursive: true, force: true });
+    }
   });
 });

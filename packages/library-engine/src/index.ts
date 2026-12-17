@@ -16,6 +16,7 @@ import {
   type MaterialMetadataV1,
   materialMetadataPath,
   materialMetadataV1Schema,
+  materialTableColumnIdentity,
   NAMING_RULES_JSON,
   SCHEMA_VERSION,
   WORD_LISTS_JSON,
@@ -647,6 +648,33 @@ export async function removeMaterial(
   await library.fs.remove(joinPath(library.paths.materials, materialId));
 }
 
+function remapReplacedTableColumns(
+  tableColumns: FieldSchemaV1["tableColumns"],
+  columnKind: "field" | "identifier",
+  sourceKey: string,
+  targetKey: string,
+): FieldSchemaV1["tableColumns"] {
+  if (!tableColumns) {
+    return tableColumns;
+  }
+
+  const seen = new Set<string>();
+  const remapped: NonNullable<FieldSchemaV1["tableColumns"]> = [];
+  for (const column of tableColumns) {
+    const nextColumn =
+      column.kind === columnKind && column.key === sourceKey
+        ? { kind: columnKind, key: targetKey }
+        : column;
+    const identity = materialTableColumnIdentity(nextColumn);
+    if (seen.has(identity)) {
+      continue;
+    }
+    seen.add(identity);
+    remapped.push(nextColumn);
+  }
+  return remapped;
+}
+
 export async function removeSchemaDefinition(
   library: OpenLibraryResult,
   input: RemoveSchemaDefinitionInput,
@@ -738,6 +766,18 @@ export async function removeSchemaDefinition(
 
   if (input.definitionType === "field" && !targetKey) {
     nextSchema = stripDimensionKeyFromShapeOptions(nextSchema, input.key);
+  }
+
+  if (targetKey && nextSchema.tableColumns) {
+    nextSchema = {
+      ...nextSchema,
+      tableColumns: remapReplacedTableColumns(
+        nextSchema.tableColumns,
+        input.definitionType === "field" ? "field" : "identifier",
+        input.key,
+        targetKey,
+      ),
+    };
   }
 
   const remappedMaterials = materials.map((material): MaterialMetadataV1 => {
